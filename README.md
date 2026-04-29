@@ -12,15 +12,17 @@ FastAPI-skelett för att ta emot WhatsApp-ljudmetadata, routa till ärenden och 
 - `GET /health`
 - `POST /webhooks/whatsapp` (mockbar)
 - Service-stubs (inga riktiga externa API-anrop) + riktig lokal Whisper-transkribering
-- BBIC-strukturerad sammanfattning via lokal stub med versionerad promptmall (`bbic_v1`)
+- BBIC-strukturerad sammanfattning med mock/default och feature-flaggad Azure OpenAI-live-vag
 - Riktig lokal DOCX-generering via `python-docx`
 - Pipeline-stub
+- Microsoft Graph/SharePoint-uppladdning implementerad bakom feature flag (`GRAPH_ENABLED`)
+- WhatsApp Cloud API-webhook/mediaflode implementerat bakom feature flag (`WHATSAPP_ENABLED`)
 - Pytest-tester för health, webhook och case routing
 
 ## Ingår inte i denna version
-- Riktig Meta WhatsApp Cloud integration
-- Riktig Azure OpenAI integration
-- Riktig Microsoft Graph integration
+- Live-korning mot Meta WhatsApp ar avstangd som default (`WHATSAPP_ENABLED=false`)
+- Live-korning mot Azure OpenAI ar avstangd som default (`AZURE_OPENAI_ENABLED=false`)
+- Live-korning mot Microsoft Graph ar avstangd som default (`GRAPH_ENABLED=false`)
 
 ## 1) Installera
 ```powershell
@@ -42,6 +44,22 @@ Whisper-defaults i `.env` (anpassat för svag lokal dator):
 - `WHISPER_LANGUAGE=sv`
 - `TRANSCRIPTION_MOCK_ENABLED=true` (behåll `true` i tester; sätt `false` för riktig lokal transkribering)
 - `DOCUMENT_OUTPUT_DIR=generated_documents` (lokal mapp för skapade Word-dokument)
+- `GRAPH_ENABLED=false` (mock-lage for Graph i tester/lokal standard)
+- `AZURE_OPENAI_ENABLED=false` (mock-lage for BBIC i tester/lokal standard)
+- `WHATSAPP_ENABLED=false` (mock-lage for webhook/media i tester/lokal standard)
+
+WhatsApp live-konfig i `.env`:
+- `WHATSAPP_ENABLED=true`
+- `WHATSAPP_VERIFY_TOKEN=...`
+- `WHATSAPP_APP_SECRET=...`
+- `WHATSAPP_ACCESS_TOKEN=...`
+- `WHATSAPP_PHONE_NUMBER_ID=...`
+- `WHATSAPP_GRAPH_API_VERSION=v23.0`
+- `WHATSAPP_TIMEOUT_SEC=30`
+- `WHATSAPP_RETRY_MAX=2`
+- `WHATSAPP_MEDIA_DIR=/app/encrypted_audio`
+- `WHATSAPP_MEDIA_ENCRYPTION_KEY=<base64-nyckel-32-byte>`
+- `WHATSAPP_MEDIA_RETENTION_HOURS=72`
 
 ## 3) Kör migrationer
 ```powershell
@@ -73,6 +91,11 @@ $payload = @{
 } | ConvertTo-Json -Depth 4
 
 Invoke-RestMethod -Method POST -Uri http://127.0.0.1:8000/webhooks/whatsapp -ContentType "application/json" -Body $payload
+```
+
+- Webhook verify (Meta GET handshake):
+```powershell
+Invoke-RestMethod -Method GET "http://127.0.0.1:8000/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=replace_me&hub.challenge=12345"
 ```
 
 För okänt nummer returneras status `needs_mapping` och meddelandet sparas i DB.
@@ -115,11 +138,11 @@ Om kommandot inte hittas:
 2. Lagg ffmpeg-binarmappen i PATH.
 3. Starta om terminalen.
 
-## 9) BBIC-sammanfattning (lokal stub)
-BBIC-sammanfattningen skapas lokalt utan extern AI-tjanst i detta steg.
+## 9) BBIC-sammanfattning (mock + Azure feature flag)
+BBIC-sammanfattningen kor i mock-lage som default, men kan aktiveras mot Azure OpenAI.
 
 Egenskaper:
-- Versionerad promptmall: `prompt_version=bbic_v1`
+- Versionerad promptmall: `BBIC_PROMPT_VERSION=bbic_v1`
 - Struktur under fasta rubriker:
   - Barnets situation / aktuell information
   - Halsa
@@ -133,6 +156,20 @@ Egenskaper:
 - Markerar alltid att texten ar ett AI-genererat utkast.
 - Skapar inga beslut eller rekommendationer som fakta.
 - Ska inte hitta pa uppgifter som inte finns i transkriberingen.
+- Validerar att alla rubriker finns och blockerar beslut/rekommendationston i output.
+- Vid ogiltig modelloutput: summarize markeras failed och ett sakert fallback-utkast sparas.
+
+Aktivera Azure-live-lage i `.env`:
+- `AZURE_OPENAI_ENABLED=true`
+- `AZURE_OPENAI_ENDPOINT=...`
+- `AZURE_OPENAI_API_KEY=...`
+- `AZURE_OPENAI_DEPLOYMENT=...`
+- `AZURE_OPENAI_API_VERSION=2024-10-21`
+- `AZURE_OPENAI_TIMEOUT_SEC=30`
+- `AZURE_OPENAI_RETRY_MAX=2`
+- `AZURE_OPENAI_TEMPERATURE=0`
+- `AZURE_OPENAI_MAX_TOKENS=1200`
+- `AZURE_OPENAI_SEED=42`
 
 Viktigt:
 - Sammanfattningen ar endast ett granskningsutkast.
@@ -261,7 +298,114 @@ git diff --cached
 I detta lage ar externa integrationer fortfarande avstangda:
 - Ingen riktig WhatsApp-integration
 - Ingen riktig Azure OpenAI-integration
-- Ingen riktig Microsoft Graph-integration
+- Ingen live-korning mot Microsoft Graph utan explicit aktivering i `.env`
+
+## 15) Microsoft Graph/SharePoint-uppladdning (Steg 10)
+Graph-uppladdning ar implementerad och styrs av `.env`.
+
+Aktivera real-lage:
+- `GRAPH_ENABLED=true`
+- `GRAPH_AUTH_MODE=certificate`
+- `GRAPH_TENANT_ID=...`
+- `GRAPH_CLIENT_ID=...`
+- `GRAPH_CERT_PATH=...` (`.pem`, `.pfx` eller `.p12`, lagras aldrig i repo)
+- `GRAPH_CERT_PASSWORD=...` (om kravs)
+- `GRAPH_CERT_THUMBPRINT=...`
+- `GRAPH_SITE_HOSTNAME=contoso.sharepoint.com`
+- `GRAPH_SITE_PATH=/sites/<site-namn>`
+- `GRAPH_DRIVE_ID=...`
+- `GRAPH_ROOT_FOLDER=CarinaAI`
+
+Beteende:
+- Uppladdning sker till `GRAPH_ROOT_FOLDER/<case.sharepoint_folder_path>/<filnamn>`.
+- Konflikter hanteras med `rename`.
+- Saknad/ogiltig `case.sharepoint_folder_path` ger fail-fast och `job_runs.status=failed`.
+- I mock-lage (`GRAPH_ENABLED=false`) returneras stubbat `graph_item_id`/`graph_web_url`.
+
+## 16) WhatsApp Cloud API (Steg 12)
+Nar `WHATSAPP_ENABLED=true`:
+- `GET /webhooks/whatsapp` verifierar `hub.verify_token` och returnerar `hub.challenge`.
+- `POST /webhooks/whatsapp` validerar `X-Hub-Signature-256` med `WHATSAPP_APP_SECRET`.
+- Endast inkommande `audio`-meddelanden processas.
+- Fel `phone_number_id` eller icke-audio ignoreras sakert.
+- Ljud hamtas via Graph API, lagras krypterat lokalt (AES-GCM) och sparas utan PII i filnamn.
+- Okanda nummer sparas alltid som `needs_mapping`.
+
+## 17) Readiness-check fore deploy
+Kor lokal preflight innan Simplepod/deploy:
+```powershell
+python -m app.cli readiness-check
+```
+
+Readiness-check skriver en rad per kontroll:
+- `[PASS]` krav uppfyllt.
+- `[WARN]` rekommendation eller ej-blockerande problem (t.ex. ffmpeg/git saknas lokalt).
+- `[FAIL]` blockerande fel som maste atgardas fore deploy.
+
+Kontroller som kors:
+- `.env` finns (om `READINESS_REQUIRE_ENV_FILE=true`).
+- Databas ar natbar.
+- Alembic migrationer ar applicerade (current=head).
+- `DOCUMENT_OUTPUT_DIR` finns eller kan skapas.
+- `ffmpeg -version` (varning om saknas).
+- Status for `WHATSAPP_ENABLED`, `AZURE_OPENAI_ENABLED`, `GRAPH_ENABLED`.
+- Om integration ar enabled: obligatoriska env-varden valideras.
+- Om git finns: kansliga filer ar inte tracked (`.env`, `generated_documents/`, `*.db`, audiofiler).
+
+Vanliga atgarder vid FAIL:
+- Saknad `.env`: `Copy-Item .env.example .env`
+- Migration mismatch: `alembic upgrade head`
+- Saknade enabled-env: fyll i obligatoriska nycklar i `.env` eller stang av flaggan tills integrationen ar redo.
+
+## 18) Docker + Simplepod deploy (Steg 14)
+Deployfiler:
+- `Dockerfile` (CPU-lage)
+- `.dockerignore`
+- `docker-compose.yml` (service: `carina`)
+- `DEPLOY.md`
+- `LIVE_CHECKLIST.md` (master-checklista fore live)
+
+Persistenta volymer i compose:
+- `carina_database` -> `/app/database`
+- `carina_generated_documents` -> `/app/generated_documents`
+- `carina_encrypted_audio` -> `/app/encrypted_audio`
+- `carina_whisper_cache` -> `/app/models`
+
+Container-defaults:
+- `APP_HOST=0.0.0.0`, `APP_PORT=8000`
+- `UVICORN_HOST=0.0.0.0`, `UVICORN_PORT=8000`, `UVICORN_WORKERS=1`
+- `DATABASE_URL=sqlite:////app/database/carina.db`
+- `DOCUMENT_OUTPUT_DIR=/app/generated_documents`
+- `WHATSAPP_MEDIA_DIR=/app/encrypted_audio`
+- `WHISPER_MODEL_CACHE_DIR=/app/models`
+- `WHATSAPP_ENABLED=false`, `AZURE_OPENAI_ENABLED=false`, `GRAPH_ENABLED=false`
+- `TRANSCRIPTION_MOCK_ENABLED=true`
+
+Docker build/start:
+```powershell
+docker compose build
+docker compose up -d
+```
+
+Readiness i container:
+```powershell
+docker compose exec carina python -m app.cli readiness-check
+```
+
+Whisper-rekommendationer:
+- Lokal CPU: `WHISPER_MODEL_SIZE=small`, `WHISPER_COMPUTE_TYPE=int8`, `WHISPER_DEVICE=cpu`
+- Simplepod GPU: `WHISPER_MODEL_SIZE=large-v3`, `WHISPER_COMPUTE_TYPE=float16` (fallback `int8_float16`), `WHISPER_DEVICE=cuda`
+
+Rollback (operativt):
+1. Tagga alltid image immutabelt (`carina-ai:<git-sha>`).
+2. Ta backup av SQLite-volym innan deploy.
+3. Byt tillbaka till tidigare image-tag och kor `docker compose up -d`.
+4. Verifiera `GET /health` och `python -m app.cli readiness-check`.
+
+Notera:
+- `README.md` beskriver utveckling/lokal drift.
+- `DEPLOY.md` beskriver Docker-drift.
+- `LIVE_CHECKLIST.md` ar obligatorisk checklista fore forsta livekorning.
 
 ## Struktur (kort)
 - `app/main.py`: app-start och router-registrering
@@ -284,6 +428,3 @@ Principer:
 - Referenser används för designmönster och implementation, men repokod klonas inte in i projektet.
 - Beroenden installeras via `pyproject.toml` och `pip`.
 - All runtime-konfiguration ska ligga i `.env`.
-
-## Kommande steg
-- Lägg till `Dockerfile` i nästa iteration för enkel drift på Simplepod.

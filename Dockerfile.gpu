@@ -1,0 +1,55 @@
+FROM nvidia/cuda:12.6.1-cudnn-runtime-ubuntu24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    python3-venv \
+    ffmpeg \
+    tini \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+COPY pyproject.toml README.md ./
+COPY alembic.ini ./
+COPY alembic ./alembic
+COPY app ./app
+COPY docker/entrypoint.sh /entrypoint.sh
+
+RUN python -m pip install --upgrade pip && \
+    python -m pip install .
+
+RUN groupadd --system app && useradd --system --gid app --create-home app && \
+    mkdir -p /data/database /data/generated_documents /data/encrypted_audio /data/whisper_cache /run/secrets && \
+    chown -R app:app /app /data /run/secrets && \
+    chmod +x /entrypoint.sh
+
+ENV DATABASE_URL=sqlite:////data/database/carina.db \
+    DOCUMENT_OUTPUT_DIR=/data/generated_documents \
+    WHATSAPP_MEDIA_DIR=/data/encrypted_audio \
+    WHISPER_MODEL_CACHE_DIR=/data/whisper_cache \
+    UVICORN_HOST=0.0.0.0 \
+    UVICORN_PORT=8000 \
+    UVICORN_WORKERS=1 \
+    RUN_ALEMBIC_ON_STARTUP=true \
+    RUN_READINESS_CHECK_ON_STARTUP=true \
+    READINESS_STRICT=false \
+    READINESS_REQUIRE_ENV_FILE=false \
+    WHISPER_DEVICE=cuda
+
+USER app
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)" || exit 1
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/entrypoint.sh"]

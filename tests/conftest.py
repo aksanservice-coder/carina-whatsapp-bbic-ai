@@ -6,10 +6,20 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.core.config import settings
 from app.db.base import Base
 from app.db import models  # noqa: F401
 from app.db.session import get_db
 from app.main import app
+
+
+@pytest.fixture(autouse=True)
+def _default_runtime_settings(monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_enabled", False)
+    monkeypatch.setattr(settings, "graph_enabled", False)
+    monkeypatch.setattr(settings, "transcription_mock_enabled", True)
+    monkeypatch.setattr(settings, "azure_openai_enabled", False)
+    yield
 
 
 @pytest.fixture()

@@ -10,6 +10,7 @@
 - Konfiguration med hemligheter ska ligga i `.env` lokalt, aldrig i Git.
 - Genererade dokument, databaser, ljudfiler och certifikat ska vara ignorerade enligt `.gitignore`.
 - Verifiera alltid `git status` och `git diff --cached` fore commit.
+- Innan live-korning: signera av `LIVE_CHECKLIST.md` och dokumentera Go/No-Go.
 
 ## Incident Response (om hemlighet råkar committas)
 1. Rotera nyckeln/hemligheten omedelbart.

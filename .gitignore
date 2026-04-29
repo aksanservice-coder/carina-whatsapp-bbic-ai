@@ -10,6 +10,7 @@ __pycache__/
 carina.db
 .env
 generated_documents/
+encrypted_audio/
 *.db
 *.wav
 *.mp3

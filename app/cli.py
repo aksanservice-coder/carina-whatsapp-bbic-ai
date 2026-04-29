@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.core.logging import setup_logging
 from app.db.models import Case, CasePhoneLink, Document, IncomingMessage, JobRun, PhoneNumber
 from app.db.session import SessionLocal
+from app.services.readiness_check import has_failures, run_readiness_check
 from app.workers.pipeline import PipelineRunner
 
 
@@ -407,6 +408,18 @@ def list_failed_jobs() -> int:
         return 0
 
 
+def readiness_check() -> int:
+    results = run_readiness_check(session_factory=SessionLocal)
+    for row in results:
+        print(f"[{row.level}] {row.name}: {row.message}")
+
+    pass_count = sum(1 for row in results if row.level == "PASS")
+    warn_count = sum(1 for row in results if row.level == "WARN")
+    fail_count = sum(1 for row in results if row.level == "FAIL")
+    print(f"Summary: PASS={pass_count} WARN={warn_count} FAIL={fail_count}")
+    return 1 if has_failures(results) else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Admin CLI for case and phone mapping")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -448,6 +461,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("list-documents")
     sub.add_parser("latest-document")
     sub.add_parser("list-failed-jobs")
+    sub.add_parser("readiness-check")
     return parser
 
 
@@ -480,6 +494,8 @@ def main(argv: Iterable[str] | None = None) -> int:
             return latest_document()
         if args.command == "list-failed-jobs":
             return list_failed_jobs()
+        if args.command == "readiness-check":
+            return readiness_check()
     except ValueError as exc:
         print(str(exc))
         return 1
